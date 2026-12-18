@@ -1,0 +1,12 @@
+# Build outputs & fetched third-party binaries
+TrayTemps.exe
+TrayTemps.old*.exe
+lib/
+dist/
+_tmp/
+_lhm_fetch/
+*.pdb
+*.log
+.vs/
+bin/
+obj/
