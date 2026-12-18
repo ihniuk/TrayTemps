@@ -60,14 +60,19 @@ if ($SkipInstaller) {
     return
 }
 
-# Build standalone single-file installer (dist\TrayTemps-Setup.exe)
+# Read version from AppInfo.cs
+$appInfoContent = Get-Content (Join-Path $root "src\AppInfo.cs") -Raw
+$version = "1.1.1"
+if ($appInfoContent -match 'Version\s*=\s*"([^"]+)"') {
+    $version = $Matches[1]
+}
+
 $distDir = Join-Path $root "dist"
-$stageDir = Join-Path $distDir "_stage"
-$payloadZip = Join-Path $distDir "payload.zip"
-$setupExe = Join-Path $distDir "TrayTemps-Setup.exe"
+$stageDir = Join-Path $distDir "_portable"
+$portableZip = Join-Path $distDir "TrayTemps-v$version-portable.zip"
 
 if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
-if (Test-Path $payloadZip) { Remove-Item $payloadZip -Force }
+if (Test-Path $portableZip) { Remove-Item $portableZip -Force }
 New-Item -ItemType Directory -Force -Path $stageDir, (Join-Path $stageDir "lib") | Out-Null
 
 Copy-Item $outExe $stageDir -Force
@@ -77,36 +82,32 @@ if (Test-Path (Join-Path $root "README.md")) { Copy-Item (Join-Path $root "READM
 Copy-Item (Join-Path $libDir "*.dll") (Join-Path $stageDir "lib") -Force
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $payloadZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
-
-$setupArgs = @(
-    "/nologo"
-    "/target:winexe"
-    "/optimize+"
-    "/platform:x64"
-    "/out:$setupExe"
-    "/win32manifest:$(Join-Path $root 'installer\setup.manifest')"
-    "/resource:$payloadZip,payload.zip"
-    "/reference:System.dll"
-    "/reference:System.Core.dll"
-    "/reference:System.Drawing.dll"
-    "/reference:System.Windows.Forms.dll"
-    "/reference:System.IO.Compression.dll"
-    "/reference:System.IO.Compression.FileSystem.dll"
-)
-if (Test-Path $iconPath) {
-    $setupArgs += "/win32icon:$iconPath"
-}
-$setupArgs += (Join-Path $root "installer\SetupProgram.cs")
-
-Write-Host "Building TrayTemps-Setup.exe..." -ForegroundColor Cyan
-& $csc @setupArgs
-if ($LASTEXITCODE -ne 0) {
-    throw "Installer compilation failed with exit code $LASTEXITCODE"
-}
-
+[System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $portableZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 Remove-Item $stageDir -Recurse -Force
-Remove-Item $payloadZip -Force
+Write-Host "Built portable zip: $portableZip" -ForegroundColor Green
 
+# Build Inno Setup installer
+$iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+if (-not $iscc) {
+    $iscc = Get-ChildItem `
+        "$env:LOCALAPPDATA\Programs\Inno Setup*\ISCC.exe", `
+        "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", `
+        "$env:ProgramFiles\Inno Setup*\ISCC.exe" `
+        -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+}
+
+if (-not $iscc) {
+    Write-Warning "Inno Setup (ISCC.exe) not found. Install JRSoftware.InnoSetup to build TrayTemps-Setup.exe."
+    return
+}
+
+$issPath = Join-Path $root "installer\TrayTemps.iss"
+Write-Host "Building Inno Setup installer..." -ForegroundColor Cyan
+& $iscc "/DMyAppVersion=$version" $issPath
+if ($LASTEXITCODE -ne 0) {
+    throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
+}
+
+$setupExe = Join-Path $distDir "TrayTemps-Setup.exe"
 $sizeMb = [math]::Round((Get-Item $setupExe).Length / 1MB, 2)
 Write-Host "Built installer: $setupExe ($sizeMb MB)" -ForegroundColor Green

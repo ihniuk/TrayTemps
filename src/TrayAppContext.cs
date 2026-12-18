@@ -32,7 +32,6 @@ namespace TrayTemps
 
         private bool _isPolling;
         private bool _isCheckingUpdate;
-        private bool _isInstallingPawnIo;
         private ThermalSnapshot _latestSnapshot;
         private UpdateInfo _pendingUpdate;
 
@@ -132,7 +131,7 @@ namespace TrayTemps
             _miStartup.Click += (s, e) => ToggleStartup();
             menu.Items.Add(_miStartup);
 
-            _miAutoUpdate = new ToolStripMenuItem("Auto-update");
+            _miAutoUpdate = new ToolStripMenuItem("Auto-check for updates");
             _miAutoUpdate.Click += (s, e) => ToggleAutoUpdate();
             menu.Items.Add(_miAutoUpdate);
 
@@ -366,27 +365,27 @@ namespace TrayTemps
                     return;
                 }
 
+                bool isNewNotification = _pendingUpdate == null || _pendingUpdate.TagName != update.TagName;
                 _pendingUpdate = update;
                 _flyout.SetAvailableUpdate(update);
-
-                // When Auto-update is enabled and we already have Admin privileges, update silently with zero prompts
-                if (!manual && _settings.AutoUpdate && _sensors.IsAdmin)
-                {
-                    bool started = await UpdateService.DownloadAndApplyUpdateAsync(update, true);
-                    if (started)
-                        ExitThread();
-                    return;
-                }
 
                 if (manual)
                 {
                     DialogResult res = MessageBox.Show(
-                        "TrayTemps " + update.TagName + " is available (you have v" + AppInfo.Version + ").\n\nDownload and install the update now?",
+                        "TrayTemps " + update.TagName + " is available (you have v" + AppInfo.Version + ").\n\nOpen the GitHub release page to download it?",
                         "TrayTemps Update Available",
                         MessageBoxButtons.YesNo,
                         MessageBoxIcon.Information);
                     if (res == DialogResult.Yes)
                         ApplyPendingUpdate();
+                }
+                else if (isNewNotification)
+                {
+                    _primaryIcon.ShowBalloonTip(
+                        5000,
+                        "TrayTemps " + update.TagName + " Available",
+                        "Click the tray icon and select Update Now to download the latest release.",
+                        ToolTipIcon.Info);
                 }
             }
             finally
@@ -395,50 +394,22 @@ namespace TrayTemps
             }
         }
 
-        private async void ApplyPendingUpdate()
+        private void ApplyPendingUpdate()
         {
-            if (_pendingUpdate == null) return;
-            bool started = await UpdateService.DownloadAndApplyUpdateAsync(_pendingUpdate, true);
-            if (started)
-            {
-                ExitThread();
-            }
-            else
-            {
-                MessageBox.Show(
-                    "Could not download or launch the update automatically. Please try again later.",
-                    "TrayTemps Update",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
-            }
+            string url = (_pendingUpdate != null && !string.IsNullOrEmpty(_pendingUpdate.ReleasePageUrl))
+                ? _pendingUpdate.ReleasePageUrl
+                : AppInfo.ReleasesPageUrl;
+            UpdateService.OpenUrl(url);
         }
 
-        private async void InstallPawnIoDriver()
+        private void InstallPawnIoDriver()
         {
-            if (_isInstallingPawnIo) return;
-            _isInstallingPawnIo = true;
-            try
-            {
-                string error = null;
-                bool ok = await Task.Run(() => UpdateService.DownloadAndInstallPawnIo(out error));
-                if (ok)
-                {
-                    // Restart elevated so LibreHardwareMonitorLib re-initializes PawnIO handles for Ryzen/Intel/RAM/EC
-                    RestartAsAdministrator();
-                }
-                else
-                {
-                    MessageBox.Show(
-                        "PawnIO installation did not complete: " + (error ?? "Unknown error") + "\n\nYou can also download it manually from https://pawnio.eu/",
-                        "TrayTemps — PawnIO",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning);
-                }
-            }
-            finally
-            {
-                _isInstallingPawnIo = false;
-            }
+            UpdateService.OpenUrl(AppInfo.PawnIoReleasesPageUrl);
+            MessageBox.Show(
+                "Opened the official PawnIO release page in your browser.\n\nDownload and run PawnIO_setup.exe, then restart TrayTemps as Administrator to unlock CPU core, RAM & fan sensors.",
+                "TrayTemps — Install PawnIO",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
         }
 
         private void RestartAsAdministrator()
