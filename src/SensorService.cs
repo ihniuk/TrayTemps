@@ -130,22 +130,95 @@ namespace TrayTemps
         private readonly List<string> _fallbackDriveNames = new List<string>();
         private readonly Queue<float> _cpuHistory = new Queue<float>();
         private readonly Queue<float> _gpuHistory = new Queue<float>();
+        private readonly List<IControl> _fanControls = new List<IControl>();
         private const int MaxHistoryPoints = 60;
         private readonly ThinkPadFanController _fanController;
         private readonly bool _isAdmin;
         private readonly int _physicalCoreCount;
+        private FanMode _fanMode = FanMode.Auto;
         private bool _disposed;
 
         private static readonly Regex CoreNumberRegex = new Regex(@"Core\s*#(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex CcdRegex = new Regex(@"^(CCD\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public bool IsAdmin { get { return _isAdmin; } }
-        public bool IsFanMaxEnabled { get { return _fanController.IsMaxEnabled; } }
+        public FanMode CurrentFanMode { get { lock (_lock) { return _fanMode; } } }
         public bool IsThinkPad { get { return _fanController.IsThinkPad; } }
 
-        public bool SetFanMax(bool enable, out string error)
+        public bool SetFanMode(FanMode mode, out string error)
         {
-            return _fanController.SetMaxFan(enable, out error);
+            error = null;
+            lock (_lock)
+            {
+                if (_disposed)
+                {
+                    error = "Sensor service closed.";
+                    return false;
+                }
+
+                bool appliedAny = false;
+                string ecError = null;
+
+                // 1. ThinkPad EC dual-fan control
+                if (_fanController.IsThinkPad)
+                {
+                    if (_fanController.SetMode(mode, out ecError))
+                        appliedAny = true;
+                }
+
+                // 2. General Motherboard SuperIO, GPU & Cooler PWM fan controls via LibreHardwareMonitorLib
+                int lhmApplied = 0;
+                foreach (IControl ctrl in _fanControls)
+                {
+                    try
+                    {
+                        if (mode == FanMode.Auto)
+                        {
+                            ctrl.SetDefault();
+                        }
+                        else if (mode == FanMode.Half)
+                        {
+                            float target = Math.Max(ctrl.MinSoftwareValue, Math.Min(ctrl.MaxSoftwareValue, 50f));
+                            ctrl.SetSoftware(target);
+                        }
+                        else if (mode == FanMode.Max)
+                        {
+                            ctrl.SetSoftware(ctrl.MaxSoftwareValue);
+                        }
+                        lhmApplied++;
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                if (lhmApplied > 0)
+                    appliedAny = true;
+
+                if (appliedAny || mode == FanMode.Auto)
+                {
+                    _fanMode = mode;
+                    return true;
+                }
+
+                if (!string.IsNullOrEmpty(ecError))
+                {
+                    error = ecError;
+                }
+                else if (!CheckPawnIoInstalled())
+                {
+                    error = "Install the PawnIO driver and run as Administrator to enable motherboard & CPU fan control.";
+                }
+                else if (!_isAdmin)
+                {
+                    error = "Restart TrayTemps as Administrator to enable fan control.";
+                }
+                else
+                {
+                    error = "No controllable motherboard or GPU fan headers were detected on this system.";
+                }
+                return false;
+            }
         }
 
         public static bool CheckIsAdmin()
@@ -188,7 +261,7 @@ namespace TrayTemps
                 IsMemoryEnabled = true,
                 IsStorageEnabled = true,
                 IsMotherboardEnabled = true,
-                IsControllerEnabled = false,
+                IsControllerEnabled = true,
                 IsNetworkEnabled = false,
                 IsBatteryEnabled = false,
                 IsPsuEnabled = false
@@ -270,6 +343,8 @@ namespace TrayTemps
                 }
 
                 var coreMap = new Dictionary<int, CoreReading>();
+                var discoveredFanControls = new List<IControl>();
+                var discoveredFanRpms = new List<FanRpmReading>();
                 float? cpuPackage = null;
                 float? cpuCoreMax = null;
                 float? cpuCoreAvg = null;
@@ -287,7 +362,7 @@ namespace TrayTemps
                         case HardwareType.GpuNvidia:
                         case HardwareType.GpuAmd:
                         case HardwareType.GpuIntel:
-                            ReadGpu(hw, snap);
+                            ReadGpu(hw, snap, discoveredFanRpms, discoveredFanControls);
                             break;
 
                         case HardwareType.Storage:
@@ -299,10 +374,18 @@ namespace TrayTemps
                             break;
 
                         case HardwareType.Motherboard:
-                            ReadMotherboardSubHardware(hw, snap, ref moboCpuFallback);
+                            ReadMotherboardSubHardware(hw, snap, ref moboCpuFallback, discoveredFanRpms, discoveredFanControls);
+                            break;
+
+                        case HardwareType.Cooler:
+                        case HardwareType.EmbeddedController:
+                            CollectHardwareFans(hw, discoveredFanRpms, discoveredFanControls);
                             break;
                     }
                 }
+
+                _fanControls.Clear();
+                _fanControls.AddRange(discoveredFanControls);
 
                 // Finalize CPU cores sorted by core number; fold SMT thread pairs on AMD CPUs if needed
                 var sortedCores = coreMap.Values.OrderBy(c => c.Index).ToList();
@@ -388,8 +471,19 @@ namespace TrayTemps
                 // Physical memory usage via Win32 API
                 ReadMemoryUsage(snap);
 
-                // ThinkPad dual-fan RPM & Max Fan status
-                snap.Fan = _fanController.PollStatus();
+                // Unified Fan status (ThinkPad EC + Desktop Motherboard SuperIO + GPU + USB Coolers)
+                FanStatus fanStatus = _fanController.PollStatus();
+                fanStatus.Mode = _fanMode;
+                if (discoveredFanControls.Count > 0)
+                {
+                    fanStatus.IsControlAvailable = true;
+                    fanStatus.ControllableCount += discoveredFanControls.Count;
+                }
+                foreach (var r in discoveredFanRpms)
+                {
+                    fanStatus.Fans.Add(r);
+                }
+                snap.Fan = fanStatus;
 
                 // Update rolling temperature histories for tile background sparklines
                 if (snap.CpuTempC.HasValue)
@@ -517,7 +611,7 @@ namespace TrayTemps
             }
         }
 
-        private void ReadGpu(IHardware hw, ThermalSnapshot snap)
+        private void ReadGpu(IHardware hw, ThermalSnapshot snap, List<FanRpmReading> fanRpms, List<IControl> fanControls)
         {
             bool isDiscrete = hw.HardwareType == HardwareType.GpuNvidia || hw.HardwareType == HardwareType.GpuAmd;
             var gpu = new GpuReading
@@ -543,6 +637,14 @@ namespace TrayTemps
                         gpu.LoadPct = s.Value.Value;
                     else if (!gpu.LoadPct.HasValue && s.Name.Equals("D3D 3D", StringComparison.OrdinalIgnoreCase))
                         gpu.LoadPct = s.Value.Value;
+                }
+                else if (s.SensorType == SensorType.Fan && s.Value.HasValue && s.Value.Value > 0f && s.Value.Value < 15000f)
+                {
+                    fanRpms.Add(new FanRpmReading { Label = "GPU", Rpm = (int)Math.Round(s.Value.Value) });
+                }
+                else if (s.SensorType == SensorType.Control && s.Control != null && !IsPumpSensor(s.Name))
+                {
+                    fanControls.Add(s.Control);
                 }
             }
 
@@ -597,7 +699,12 @@ namespace TrayTemps
             }
         }
 
-        private void ReadMotherboardSubHardware(IHardware hw, ThermalSnapshot snap, ref float? moboCpuFallback)
+        private void ReadMotherboardSubHardware(
+            IHardware hw,
+            ThermalSnapshot snap,
+            ref float? moboCpuFallback,
+            List<FanRpmReading> fanRpms,
+            List<IControl> fanControls)
         {
             foreach (IHardware sub in hw.SubHardware)
             {
@@ -623,8 +730,36 @@ namespace TrayTemps
                             moboCpuFallback = s.Value;
                         }
                     }
+                    else if (s.SensorType == SensorType.Fan && s.Value.HasValue && s.Value.Value > 0f && s.Value.Value < 15000f)
+                    {
+                        if (!IsPumpSensor(s.Name))
+                            fanRpms.Add(new FanRpmReading { Label = CleanHardwareName(s.Name), Rpm = (int)Math.Round(s.Value.Value) });
+                    }
+                    else if (s.SensorType == SensorType.Control && s.Control != null && !IsPumpSensor(s.Name))
+                    {
+                        fanControls.Add(s.Control);
+                    }
                 }
             }
+        }
+
+        private static void CollectHardwareFans(IHardware hw, List<FanRpmReading> fanRpms, List<IControl> fanControls)
+        {
+            foreach (ISensor s in hw.Sensors)
+            {
+                if (s.SensorType == SensorType.Fan && s.Value.HasValue && s.Value.Value > 0f && s.Value.Value < 15000f && !IsPumpSensor(s.Name))
+                    fanRpms.Add(new FanRpmReading { Label = CleanHardwareName(s.Name), Rpm = (int)Math.Round(s.Value.Value) });
+                else if (s.SensorType == SensorType.Control && s.Control != null && !IsPumpSensor(s.Name))
+                    fanControls.Add(s.Control);
+            }
+            foreach (IHardware sub in hw.SubHardware)
+                CollectHardwareFans(sub, fanRpms, fanControls);
+        }
+
+        private static bool IsPumpSensor(string name)
+        {
+            return !string.IsNullOrEmpty(name) &&
+                   name.IndexOf("Pump", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private float? ReadAcpiThermalZoneFallback()
@@ -700,6 +835,15 @@ namespace TrayTemps
             lock (_lock)
             {
                 if (_disposed) return;
+                // Safety: restore all modified desktop/GPU fan controls back to BIOS/driver Auto
+                if (_fanMode != FanMode.Auto)
+                {
+                    foreach (IControl ctrl in _fanControls)
+                    {
+                        try { ctrl.SetDefault(); } catch { }
+                    }
+                    _fanMode = FanMode.Auto;
+                }
                 _disposed = true;
                 try { _fanController.Dispose(); } catch { }
                 try { _computer.Close(); } catch { }

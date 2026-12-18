@@ -1,18 +1,38 @@
 using System;
+using System.Collections.Generic;
 using System.Management;
 using System.Threading;
 using LibreHardwareMonitor.PawnIo;
 
 namespace TrayTemps
 {
+    public enum FanMode
+    {
+        Auto = 0,
+        Half = 1,
+        Max = 2
+    }
+
+    public sealed class FanRpmReading
+    {
+        public string Label { get; set; }
+        public int Rpm { get; set; }
+    }
+
     public sealed class FanStatus
     {
         public bool IsThinkPad { get; set; }
         public bool IsControlAvailable { get; set; }
-        public bool IsMaxEnabled { get; set; }
-        public int? Fan1Rpm { get; set; }
-        public int? Fan2Rpm { get; set; }
+        public int ControllableCount { get; set; }
+        public FanMode Mode { get; set; }
+        public List<FanRpmReading> Fans { get; set; }
         public string LastError { get; set; }
+
+        public FanStatus()
+        {
+            Mode = FanMode.Auto;
+            Fans = new List<FanRpmReading>();
+        }
     }
 
     /// <summary>
@@ -39,18 +59,19 @@ namespace TrayTemps
         private const byte REG_FAN_RPM_HI = 0x85;
 
         private const byte FAN_MODE_MAX = 0x40;  // Disengaged / Full Speed
+        private const byte FAN_MODE_HALF = 0x04; // Level 4 of 7 (~50%)
         private const byte FAN_MODE_AUTO = 0x80; // BIOS Automatic control
 
         private readonly object _sync = new object();
         private readonly bool _isThinkPad;
         private readonly bool _isAdmin;
         private LpcAcpiEc _ec;
-        private bool _maxEnabled;
+        private FanMode _mode = FanMode.Auto;
         private bool _disposed;
         private string _lastError;
 
         public bool IsThinkPad { get { return _isThinkPad; } }
-        public bool IsMaxEnabled { get { lock (_sync) { return _maxEnabled; } } }
+        public FanMode Mode { get { lock (_sync) { return _mode; } } }
 
         public ThinkPadFanController(bool isAdmin)
         {
@@ -113,7 +134,17 @@ namespace TrayTemps
             }
         }
 
-        public bool SetMaxFan(bool enable, out string error)
+        private static byte ModeToEcByte(FanMode mode)
+        {
+            switch (mode)
+            {
+                case FanMode.Max: return FAN_MODE_MAX;
+                case FanMode.Half: return FAN_MODE_HALF;
+                default: return FAN_MODE_AUTO;
+            }
+        }
+
+        public bool SetMode(FanMode mode, out string error)
         {
             error = null;
             lock (_sync)
@@ -126,20 +157,19 @@ namespace TrayTemps
 
                 if (!_isThinkPad)
                 {
-                    error = "Fan Max is only supported on Lenovo ThinkPad systems.";
+                    error = "ThinkPad EC controller not present.";
                     return false;
                 }
 
                 if (!TryInitializeEc())
                 {
                     error = !PawnIo.IsInstalled
-                        ? "Install the PawnIO driver first to enable Fan Max."
-                        : (!_isAdmin ? "Restart TrayTemps as Administrator to enable Fan Max." : "Could not initialize PawnIO EC driver.");
+                        ? "Install the PawnIO driver first to enable fan control."
+                        : (!_isAdmin ? "Restart TrayTemps as Administrator to enable fan control." : "Could not initialize PawnIO EC driver.");
                     return false;
                 }
 
-                byte targetMode = enable ? FAN_MODE_MAX : FAN_MODE_AUTO;
-                bool ok = WriteDualFanMode(targetMode);
+                bool ok = WriteDualFanMode(ModeToEcByte(mode));
                 if (!ok)
                 {
                     error = "Embedded Controller did not respond (busy). Please try again.";
@@ -147,7 +177,7 @@ namespace TrayTemps
                     return false;
                 }
 
-                _maxEnabled = enable;
+                _mode = mode;
                 _lastError = null;
                 return true;
             }
@@ -160,7 +190,7 @@ namespace TrayTemps
                 var status = new FanStatus
                 {
                     IsThinkPad = _isThinkPad,
-                    IsMaxEnabled = _maxEnabled,
+                    Mode = _mode,
                     LastError = _lastError
                 };
 
@@ -171,29 +201,33 @@ namespace TrayTemps
                 }
 
                 status.IsControlAvailable = true;
+                status.ControllableCount = 2;
 
                 try
                 {
-                    // Re-assert Max Fan on each tick while enabled, since some ThinkPad ECs auto-revert after a timeout
-                    if (_maxEnabled)
+                    // Re-assert manual mode on each tick so ThinkPad EC doesn't auto-revert
+                    if (_mode != FanMode.Auto)
                     {
-                        WriteDualFanMode(FAN_MODE_MAX);
+                        WriteDualFanMode(ModeToEcByte(_mode));
                     }
 
                     // Read Fan 1 & Fan 2 RPM
                     byte origSelect;
                     if (ReadEcByte(REG_FAN_SELECT, out origSelect))
                     {
-                        // Fan 1 (bit 0 = 0)
+                        int? rpm1 = null;
                         if (WriteEcByte(REG_FAN_SELECT, (byte)(origSelect & 0xFE)))
-                            status.Fan1Rpm = ReadCurrentFanRpm();
+                        {
+                            rpm1 = ReadCurrentFanRpm();
+                            if (rpm1.HasValue)
+                                status.Fans.Add(new FanRpmReading { Label = "Fan 1", Rpm = rpm1.Value });
+                        }
 
-                        // Fan 2 (bit 0 = 1)
                         if (WriteEcByte(REG_FAN_SELECT, (byte)(origSelect | 0x01)))
                         {
                             int? rpm2 = ReadCurrentFanRpm();
-                            if (rpm2.HasValue && (!status.Fan1Rpm.HasValue || rpm2.Value != status.Fan1Rpm.Value || rpm2.Value > 0))
-                                status.Fan2Rpm = rpm2;
+                            if (rpm2.HasValue && (!rpm1.HasValue || rpm2.Value != rpm1.Value || rpm2.Value > 0))
+                                status.Fans.Add(new FanRpmReading { Label = "Fan 2", Rpm = rpm2.Value });
                         }
 
                         // Always restore fan select register back to Fan 1
@@ -201,7 +235,9 @@ namespace TrayTemps
                     }
                     else
                     {
-                        status.Fan1Rpm = ReadCurrentFanRpm();
+                        int? rpm1 = ReadCurrentFanRpm();
+                        if (rpm1.HasValue)
+                            status.Fans.Add(new FanRpmReading { Label = "Fan 1", Rpm = rpm1.Value });
                     }
                 }
                 catch (Exception ex)
@@ -351,10 +387,10 @@ namespace TrayTemps
                 if (_disposed) return;
 
                 // Safety: always return fans to BIOS Auto when TrayTemps closes
-                if (_maxEnabled && _ec != null)
+                if (_mode != FanMode.Auto && _ec != null)
                 {
                     try { WriteDualFanMode(FAN_MODE_AUTO); } catch { }
-                    _maxEnabled = false;
+                    _mode = FanMode.Auto;
                 }
 
                 _disposed = true;

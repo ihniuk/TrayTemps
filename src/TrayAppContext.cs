@@ -19,6 +19,8 @@ namespace TrayTemps
         private readonly NotifyIcon _primaryIcon;
         private readonly NotifyIcon _gpuIcon; // Only shown when TrayStyle == DualIcons
 
+        private ToolStripMenuItem _miFanAuto;
+        private ToolStripMenuItem _miFanHalf;
         private ToolStripMenuItem _miFanMax;
         private ToolStripMenuItem _miStacked;
         private ToolStripMenuItem _miDual;
@@ -42,7 +44,7 @@ namespace TrayTemps
             _flyout = new FlyoutForm();
             _flyout.RequestInstallPawnIo += InstallPawnIoDriver;
             _flyout.RequestRestartAsAdmin += RestartAsAdministrator;
-            _flyout.RequestToggleFanMax += ToggleFanMax;
+            _flyout.RequestSetFanMode += SetFanMode;
             _flyout.RequestApplyUpdate += ApplyPendingUpdate;
 
             SystemEvents.SessionEnding += OnSessionEnding;
@@ -97,12 +99,17 @@ namespace TrayTemps
             miShow.Click += (s, e) => ShowFlyout();
             menu.Items.Add(miShow);
 
-            if (_sensors.IsThinkPad)
-            {
-                _miFanMax = new ToolStripMenuItem("Fan Max (Full Speed)");
-                _miFanMax.Click += (s, e) => ToggleFanMax();
-                menu.Items.Add(_miFanMax);
-            }
+            var miFan = new ToolStripMenuItem("Fan Speed");
+            _miFanAuto = new ToolStripMenuItem("Auto (BIOS)");
+            _miFanHalf = new ToolStripMenuItem("50%");
+            _miFanMax = new ToolStripMenuItem("Max (100%)");
+            _miFanAuto.Click += (s, e) => SetFanMode(FanMode.Auto);
+            _miFanHalf.Click += (s, e) => SetFanMode(FanMode.Half);
+            _miFanMax.Click += (s, e) => SetFanMode(FanMode.Max);
+            miFan.DropDownItems.Add(_miFanAuto);
+            miFan.DropDownItems.Add(_miFanHalf);
+            miFan.DropDownItems.Add(_miFanMax);
+            menu.Items.Add(miFan);
 
             menu.Items.Add(new ToolStripSeparator());
 
@@ -164,8 +171,10 @@ namespace TrayTemps
         {
             _miStacked.Checked = _settings.TrayStyle == TrayStyle.StackedSingle;
             _miDual.Checked = _settings.TrayStyle == TrayStyle.DualIcons;
-            if (_miFanMax != null)
-                _miFanMax.Checked = _sensors.IsFanMaxEnabled;
+            FanMode mode = _sensors.CurrentFanMode;
+            _miFanAuto.Checked = mode == FanMode.Auto;
+            _miFanHalf.Checked = mode == FanMode.Half;
+            _miFanMax.Checked = mode == FanMode.Max;
             _miRate1s.Checked = _settings.RefreshIntervalMs == 1000;
             _miRate2s.Checked = _settings.RefreshIntervalMs == 2000;
             _miRate5s.Checked = _settings.RefreshIntervalMs == 5000;
@@ -254,7 +263,12 @@ namespace TrayTemps
         {
             string cpuStr = s.CpuTempC.HasValue ? string.Format("{0:0}°C", s.CpuTempC.Value) : "N/A";
             string gpuStr = s.PrimaryGpuTempC.HasValue ? string.Format("{0:0}°C", s.PrimaryGpuTempC.Value) : "N/A";
-            string fanSuffix = (s.Fan != null && s.Fan.IsMaxEnabled) ? "  [FAN MAX]" : "";
+            string fanSuffix = "";
+            if (s.Fan != null)
+            {
+                if (s.Fan.Mode == FanMode.Max) fanSuffix = "  [FAN MAX]";
+                else if (s.Fan.Mode == FanMode.Half) fanSuffix = "  [FAN 50%]";
+            }
 
             if (_settings.TrayStyle == TrayStyle.StackedSingle)
             {
@@ -273,11 +287,10 @@ namespace TrayTemps
             }
         }
 
-        private void ToggleFanMax()
+        private void SetFanMode(FanMode targetMode)
         {
-            bool target = !_sensors.IsFanMaxEnabled;
             string error;
-            if (_sensors.SetFanMax(target, out error))
+            if (_sensors.SetFanMode(targetMode, out error))
             {
                 PollSensorsAsync();
                 return;
@@ -286,8 +299,8 @@ namespace TrayTemps
             if (!SensorService.CheckPawnIoInstalled())
             {
                 DialogResult res = MessageBox.Show(
-                    "Fan Max uses the signed PawnIO driver to control your ThinkPad's dual fans.\n\nInstall PawnIO now?",
-                    "TrayTemps — Fan Max",
+                    "Fan control uses the signed PawnIO driver to communicate with your motherboard/EC fans.\n\nOpen the official PawnIO download page now?",
+                    "TrayTemps — Fan Control",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Information);
                 if (res == DialogResult.Yes)
@@ -296,8 +309,8 @@ namespace TrayTemps
             else if (!_sensors.IsAdmin)
             {
                 DialogResult res = MessageBox.Show(
-                    "Fan Max requires Administrator privileges to communicate with your ThinkPad's fan controller.\n\nRestart TrayTemps as Administrator now?",
-                    "TrayTemps — Fan Max",
+                    "Fan control requires Administrator privileges.\n\nRestart TrayTemps as Administrator now?",
+                    "TrayTemps — Fan Control",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Information);
                 if (res == DialogResult.Yes)
@@ -305,7 +318,7 @@ namespace TrayTemps
             }
             else if (!string.IsNullOrEmpty(error))
             {
-                MessageBox.Show(error, "TrayTemps — Fan Max", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(error, "TrayTemps — Fan Control", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
@@ -314,8 +327,8 @@ namespace TrayTemps
             try
             {
                 string ignored;
-                if (_sensors.IsFanMaxEnabled)
-                    _sensors.SetFanMax(false, out ignored);
+                if (_sensors.CurrentFanMode != FanMode.Auto)
+                    _sensors.SetFanMode(FanMode.Auto, out ignored);
             }
             catch
             {

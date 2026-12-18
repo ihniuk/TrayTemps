@@ -41,16 +41,20 @@ namespace TrayTemps
 
         private Rectangle _btnPawnIoRect = Rectangle.Empty;
         private Rectangle _btnAdminRect = Rectangle.Empty;
+        private Rectangle _btnFanAutoRect = Rectangle.Empty;
+        private Rectangle _btnFanHalfRect = Rectangle.Empty;
         private Rectangle _btnFanMaxRect = Rectangle.Empty;
         private Rectangle _btnUpdateRect = Rectangle.Empty;
         private bool _hoverPawnIo;
         private bool _hoverAdmin;
+        private bool _hoverFanAuto;
+        private bool _hoverFanHalf;
         private bool _hoverFanMax;
         private bool _hoverUpdate;
 
         public event Action RequestInstallPawnIo;
         public event Action RequestRestartAsAdmin;
-        public event Action RequestToggleFanMax;
+        public event Action<FanMode> RequestSetFanMode;
         public event Action RequestApplyUpdate;
 
         public bool WasJustHidden
@@ -203,9 +207,9 @@ namespace TrayTemps
             int ramRows = s.RamTemps.Count > 0 ? (s.RamTemps.Count + 1) : 1;
             h += (ramRows * 26) + ((ramRows - 1) * 4);
 
-            // Cooling / Fan Max section (ThinkPad EC)
-            if (s.Fan != null && s.Fan.IsThinkPad)
-                h += 14 + 18 + 34;
+            // Cooling / Fan Control section (ThinkPad EC + Desktop Motherboard/GPU fans)
+            if (s.Fan != null)
+                h += 14 + 18 + 30;
 
             // Elevation / PawnIO banner if needed
             if (!s.IsPawnIoInstalled || !s.IsAdmin)
@@ -224,15 +228,19 @@ namespace TrayTemps
             base.OnMouseMove(e);
             bool p = !_btnPawnIoRect.IsEmpty && _btnPawnIoRect.Contains(e.Location);
             bool a = !_btnAdminRect.IsEmpty && _btnAdminRect.Contains(e.Location);
-            bool f = !_btnFanMaxRect.IsEmpty && _btnFanMaxRect.Contains(e.Location);
+            bool fa = !_btnFanAutoRect.IsEmpty && _btnFanAutoRect.Contains(e.Location);
+            bool fh = !_btnFanHalfRect.IsEmpty && _btnFanHalfRect.Contains(e.Location);
+            bool fm = !_btnFanMaxRect.IsEmpty && _btnFanMaxRect.Contains(e.Location);
             bool u = !_btnUpdateRect.IsEmpty && _btnUpdateRect.Contains(e.Location);
-            if (p != _hoverPawnIo || a != _hoverAdmin || f != _hoverFanMax || u != _hoverUpdate)
+            if (p != _hoverPawnIo || a != _hoverAdmin || fa != _hoverFanAuto || fh != _hoverFanHalf || fm != _hoverFanMax || u != _hoverUpdate)
             {
                 _hoverPawnIo = p;
                 _hoverAdmin = a;
-                _hoverFanMax = f;
+                _hoverFanAuto = fa;
+                _hoverFanHalf = fh;
+                _hoverFanMax = fm;
                 _hoverUpdate = u;
-                Cursor = (p || a || f || u) ? Cursors.Hand : Cursors.Default;
+                Cursor = (p || a || fa || fh || fm || u) ? Cursors.Hand : Cursors.Default;
                 Invalidate();
             }
         }
@@ -240,10 +248,12 @@ namespace TrayTemps
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (_hoverPawnIo || _hoverAdmin || _hoverFanMax || _hoverUpdate)
+            if (_hoverPawnIo || _hoverAdmin || _hoverFanAuto || _hoverFanHalf || _hoverFanMax || _hoverUpdate)
             {
                 _hoverPawnIo = false;
                 _hoverAdmin = false;
+                _hoverFanAuto = false;
+                _hoverFanHalf = false;
                 _hoverFanMax = false;
                 _hoverUpdate = false;
                 Cursor = Cursors.Default;
@@ -256,10 +266,20 @@ namespace TrayTemps
             base.OnMouseClick(e);
             if (e.Button != MouseButtons.Left) return;
 
-            if (!_btnFanMaxRect.IsEmpty && _btnFanMaxRect.Contains(e.Location))
+            if (!_btnFanAutoRect.IsEmpty && _btnFanAutoRect.Contains(e.Location))
             {
-                var handler = RequestToggleFanMax;
-                if (handler != null) handler();
+                var handler = RequestSetFanMode;
+                if (handler != null) handler(FanMode.Auto);
+            }
+            else if (!_btnFanHalfRect.IsEmpty && _btnFanHalfRect.Contains(e.Location))
+            {
+                var handler = RequestSetFanMode;
+                if (handler != null) handler(FanMode.Half);
+            }
+            else if (!_btnFanMaxRect.IsEmpty && _btnFanMaxRect.Contains(e.Location))
+            {
+                var handler = RequestSetFanMode;
+                if (handler != null) handler(FanMode.Max);
             }
             else if (!_btnUpdateRect.IsEmpty && _btnUpdateRect.Contains(e.Location))
             {
@@ -295,6 +315,8 @@ namespace TrayTemps
 
             _btnPawnIoRect = Rectangle.Empty;
             _btnAdminRect = Rectangle.Empty;
+            _btnFanAutoRect = Rectangle.Empty;
+            _btnFanHalfRect = Rectangle.Empty;
             _btnFanMaxRect = Rectangle.Empty;
             _btnUpdateRect = Rectangle.Empty;
 
@@ -475,48 +497,52 @@ namespace TrayTemps
                 DrawSensorRow(g, new Rectangle(pad, y, contentW, 26), ramSummary, null, ramRight, fontLabel, fontValue, fontSmall);
                 y += 26;
 
-                // Cooling / Fan Max section (ThinkPad EC)
-                if (s.Fan != null && s.Fan.IsThinkPad)
+                // Unified Cooling / Fan Control section (Auto / 50% / Max)
+                if (s.Fan != null)
                 {
                     y += 14;
                     DrawText(g, "COOLING", fontSection, TextMuted, pad, y);
+
+                    string rpmRight;
+                    if (s.Fan.Fans != null && s.Fan.Fans.Count > 0)
+                    {
+                        var shown = s.Fan.Fans.Take(3).Select(f => f.Rpm.ToString()).ToArray();
+                        rpmRight = string.Join(" · ", shown) + " RPM";
+                    }
+                    else if (s.Fan.IsControlAvailable)
+                    {
+                        rpmRight = s.Fan.Mode == FanMode.Auto ? "BIOS Auto" : (s.Fan.Mode == FanMode.Half ? "50% Active" : "Max Active");
+                    }
+                    else
+                    {
+                        rpmRight = (!s.IsPawnIoInstalled || !s.IsAdmin) ? "Needs PawnIO + Admin" : "No fan sensors";
+                    }
+                    DrawTextRight(g, TrimToWidth(g, rpmRight, fontSmall, contentW - 75), fontSmall, TextSecondary, pad + contentW, y);
                     y += 18;
 
-                    Rectangle fanRow = new Rectangle(pad, y, contentW, 34);
-                    FillRoundedRect(g, fanRow, 6, RowColor);
+                    Rectangle segBg = new Rectangle(pad, y, contentW, 30);
+                    FillRoundedRect(g, segBg, 6, RowColor);
+                    using (var pen = new Pen(BorderColor, 1f))
+                        DrawRoundedRect(g, segBg, 6, pen);
 
-                    string fanLeftText;
-                    if (s.Fan.Fan1Rpm.HasValue && s.Fan.Fan2Rpm.HasValue)
-                        fanLeftText = string.Format("Fans  {0} · {1} RPM", s.Fan.Fan1Rpm.Value, s.Fan.Fan2Rpm.Value);
-                    else if (s.Fan.Fan1Rpm.HasValue)
-                        fanLeftText = string.Format("Fan  {0} RPM", s.Fan.Fan1Rpm.Value);
-                    else if (s.Fan.IsControlAvailable)
-                        fanLeftText = s.Fan.IsMaxEnabled ? "Full Speed Active" : "BIOS Auto";
-                    else
-                        fanLeftText = "Fans  (Needs PawnIO + Admin)";
+                    int innerPad = 3;
+                    int segGap = 4;
+                    int segW = (contentW - (innerPad * 2) - (segGap * 2)) / 3;
+                    int segH = segBg.Height - (innerPad * 2);
+                    int segY = segBg.Y + innerPad;
 
-                    Color fanDot = s.Fan.IsMaxEnabled ? CpuAccent : (s.Fan.IsControlAvailable ? GpuAccent : TextMuted);
-                    using (var dotBrush = new SolidBrush(fanDot))
-                        g.FillEllipse(dotBrush, fanRow.X + 10, fanRow.Y + 14, 6, 6);
+                    _btnFanAutoRect = new Rectangle(segBg.X + innerPad, segY, segW, segH);
+                    _btnFanHalfRect = new Rectangle(_btnFanAutoRect.Right + segGap, segY, segW, segH);
+                    _btnFanMaxRect = new Rectangle(_btnFanHalfRect.Right + segGap, segY, segBg.Right - innerPad - (_btnFanHalfRect.Right + segGap), segH);
 
-                    DrawText(g, TrimToWidth(g, fanLeftText, fontSmall, contentW - 122), fontSmall,
-                        s.Fan.IsMaxEnabled ? TextPrimary : TextSecondary, fanRow.X + 22, fanRow.Y + 10);
+                    DrawFanSegment(g, _btnFanAutoRect, "Auto", s.Fan.Mode == FanMode.Auto, _hoverFanAuto,
+                        Color.FromArgb(24, 58, 52), GpuAccent, fontSmall);
+                    DrawFanSegment(g, _btnFanHalfRect, "50%", s.Fan.Mode == FanMode.Half, _hoverFanHalf,
+                        Color.FromArgb(3, 105, 161), Color.White, fontSmall);
+                    DrawFanSegment(g, _btnFanMaxRect, "Max", s.Fan.Mode == FanMode.Max, _hoverFanMax,
+                        Color.FromArgb(2, 132, 199), Color.White, fontSmall);
 
-                    _btnFanMaxRect = new Rectangle(fanRow.Right - 96, fanRow.Y + 5, 90, 24);
-                    Color btnFill = s.Fan.IsMaxEnabled
-                        ? (_hoverFanMax ? Color.FromArgb(14, 165, 233) : Color.FromArgb(2, 132, 199))
-                        : (_hoverFanMax ? ButtonHoverBg : ButtonBg);
-                    Color btnText = s.Fan.IsMaxEnabled ? Color.White : TextPrimary;
-
-                    FillRoundedRect(g, _btnFanMaxRect, 5, btnFill);
-                    if (!s.Fan.IsMaxEnabled)
-                    {
-                        using (var p = new Pen(BorderColor, 1f))
-                            DrawRoundedRect(g, _btnFanMaxRect, 5, p);
-                    }
-                    DrawCenteredText(g, s.Fan.IsMaxEnabled ? "Fan Max: ON" : "Fan Max", fontSmall, btnText, _btnFanMaxRect);
-
-                    y += 34;
+                    y += 30;
                 }
 
                 // Discreet sensor-unlock banner when PawnIO or Admin isn't active yet
@@ -528,10 +554,7 @@ namespace TrayTemps
                     using (var pen = new Pen(BorderColor, 1f))
                         DrawRoundedRect(g, banner, 7, pen);
 
-                    bool isThinkPad = s.Fan != null && s.Fan.IsThinkPad;
-                    string bannerTitle = isThinkPad
-                        ? "Unlock CPU, core, drive, RAM & fan control:"
-                        : "Unlock CPU, core & RAM sensors:";
+                    string bannerTitle = "Unlock CPU, core, RAM & fan control:";
                     DrawText(g, bannerTitle, fontSmall, TextSecondary, banner.X + 10, banner.Y + 7);
 
                     int bx = banner.X + 10;
@@ -716,6 +739,30 @@ namespace TrayTemps
             finally
             {
                 g.Restore(savedState);
+            }
+        }
+
+        private void DrawFanSegment(
+            Graphics g,
+            Rectangle rect,
+            string label,
+            bool active,
+            bool hovered,
+            Color activeBg,
+            Color activeText,
+            Font font)
+        {
+            if (active)
+            {
+                FillRoundedRect(g, rect, 4, activeBg);
+                using (var boldFont = new Font(font, FontStyle.Bold))
+                    DrawCenteredText(g, label, boldFont, activeText, rect);
+            }
+            else
+            {
+                if (hovered)
+                    FillRoundedRect(g, rect, 4, ButtonBg);
+                DrawCenteredText(g, label, font, hovered ? TextPrimary : TextSecondary, rect);
             }
         }
 

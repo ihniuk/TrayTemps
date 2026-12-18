@@ -10,7 +10,7 @@ A lightweight, discreet Windows 11 system tray thermal & fan monitor written in 
   - **Individual CPU cores** (per-core temps on Intel, physical core loads on AMD Ryzen)
   - **NVMe / SATA drive temperatures**
   - **Memory (RAM)** DIMM temperatures (when supported by hardware) & live memory usage
-- **ThinkPad Dual-Fan Max Control:** On supported Lenovo ThinkPads (e.g., ThinkPad P15 Gen 1), displays live dual-fan RPM and includes a **Fan Max** toggle (Embedded Controller `0x2F` / `0x31` via signed PawnIO) that automatically restores **BIOS Auto** on toggle-off, exit, or shutdown.
+- **Universal Fan Control (`Auto` / `50%` / `Max`):** Works across desktop motherboard SuperIO PWM headers, NVIDIA/AMD GPUs, USB fan controllers (via LibreHardwareMonitorLib), and Lenovo ThinkPad dual-fan Embedded Controllers (`0x2F` / `0x31` via signed PawnIO). Displays live fan RPMs, skips AIO water pump headers automatically, and always restores **BIOS Auto** on exit or shutdown.
 - **Update notifications:** Checks GitHub Releases automatically (toggleable via right-click → *Auto-check for updates*) and alerts you when a new version is available.
 
 ## Installation
