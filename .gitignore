@@ -5,6 +5,9 @@ lib/
 dist/
 _tmp/
 _lhm_fetch/
+_tools/
+*.wixobj
+*.wixpdb
 *.pdb
 *.log
 .vs/

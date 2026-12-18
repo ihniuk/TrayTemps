@@ -15,19 +15,19 @@ A lightweight, discreet Windows 11 system tray thermal & fan monitor written in 
 
 ## Installation
 Download from the [Releases](../../releases) page:
-- **Installer (`TrayTemps-Setup.exe`):** Standard Inno Setup installer — installs to `C:\Program Files\TrayTemps`, adds Start Menu shortcuts and an Apps & Features uninstaller, and configures optional silent elevated autostart.
+- **Windows Installer (`TrayTemps-Setup.msi`):** Standard MSI package — installs to `C:\Program Files\TrayTemps` with a Start Menu shortcut and native Windows Apps & Features uninstaller.
 - **Portable (`TrayTemps-vX.Y.Z-portable.zip`):** Extract anywhere and run `TrayTemps.exe`.
 
-For full CPU core/Ryzen SMU, RAM, and ThinkPad EC fan sensors, install the official signed [PawnIO driver](https://github.com/namazso/PawnIO.Setup/releases/latest) (Windows 11 VBS / Core Isolation compatible) and run TrayTemps as Administrator.
+For full CPU core/Ryzen SMU, RAM, and ThinkPad EC fan sensors, install the official signed [PawnIO driver](https://github.com/namazso/PawnIO.Setup/releases/latest) (Windows 11 VBS / Core Isolation compatible), click **Run as Admin**, and enable **Start with Windows** in the right-click menu.
 
 ## Building from Source
-Requires Windows' built-in .NET Framework C# compiler (`csc.exe`) and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (optional, for the installer):
+Requires only Windows' built-in .NET Framework C# compiler (`csc.exe`) — no Visual Studio or SDK needed:
 
 ```powershell
 .\build.bat
 ```
 
-`build.ps1` automatically fetches `LibreHardwareMonitorLib` v0.9.6 into `lib/`, compiles `TrayTemps.exe`, packages `dist\TrayTemps-vX.Y.Z-portable.zip`, and builds `dist\TrayTemps-Setup.exe` via Inno Setup.
+`build.ps1` automatically fetches `LibreHardwareMonitorLib` v0.9.6 and portable WiX 3.14 tools, compiles `TrayTemps.exe`, packages `dist\TrayTemps-vX.Y.Z-portable.zip`, and builds `dist\TrayTemps-Setup.msi`.
 
 ## License
 MIT License — see [LICENSE](LICENSE). Uses [LibreHardwareMonitorLib](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (MPL-2.0).

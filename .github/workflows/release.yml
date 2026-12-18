@@ -16,7 +16,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build TrayTemps, Portable ZIP & Inno Setup Installer
+      - name: Build TrayTemps, Portable ZIP & MSI Installer
         shell: powershell
         run: .\build.ps1
 
@@ -25,7 +25,7 @@ jobs:
         with:
           name: TrayTemps-Release
           path: |
-            dist/TrayTemps-Setup.exe
+            dist/TrayTemps-Setup.msi
             dist/TrayTemps-*-portable.zip
 
       - name: Create GitHub Release on tag push
@@ -33,6 +33,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/TrayTemps-Setup.exe
+            dist/TrayTemps-Setup.msi
             dist/TrayTemps-*-portable.zip
           generate_release_notes: true

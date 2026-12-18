@@ -62,7 +62,7 @@ if ($SkipInstaller) {
 
 # Read version from AppInfo.cs
 $appInfoContent = Get-Content (Join-Path $root "src\AppInfo.cs") -Raw
-$version = "1.1.1"
+$version = "1.1.2"
 if ($appInfoContent -match 'Version\s*=\s*"([^"]+)"') {
     $version = $Matches[1]
 }
@@ -86,28 +86,46 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 Remove-Item $stageDir -Recurse -Force
 Write-Host "Built portable zip: $portableZip" -ForegroundColor Green
 
-# Build Inno Setup installer
-$iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
-if (-not $iscc) {
-    $iscc = Get-ChildItem `
-        "$env:LOCALAPPDATA\Programs\Inno Setup*\ISCC.exe", `
-        "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", `
-        "$env:ProgramFiles\Inno Setup*\ISCC.exe" `
-        -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+# Auto-fetch portable WiX 3.14 binaries if needed (zero system installation required)
+$wixBin = Join-Path $root "_tools\wix"
+if (-not (Test-Path (Join-Path $wixBin "candle.exe"))) {
+    Write-Host "Fetching portable WiX 3.14 toolset..." -ForegroundColor Cyan
+    New-Item -ItemType Directory -Force -Path $wixBin | Out-Null
+    $wixZip = Join-Path $root "_tools\wix314-binaries.zip"
+    Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -OutFile $wixZip -UseBasicParsing
+    Expand-Archive -Path $wixZip -DestinationPath $wixBin -Force
+    Remove-Item $wixZip -Force
 }
 
-if (-not $iscc) {
-    Write-Warning "Inno Setup (ISCC.exe) not found. Install JRSoftware.InnoSetup to build TrayTemps-Setup.exe."
-    return
+$heat = Join-Path $wixBin "heat.exe"
+$candle = Join-Path $wixBin "candle.exe"
+$light = Join-Path $wixBin "light.exe"
+
+$msiObjDir = Join-Path $distDir "_msi"
+if (Test-Path $msiObjDir) { Remove-Item $msiObjDir -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $msiObjDir | Out-Null
+
+$libWxs = Join-Path $msiObjDir "LibFiles.wxs"
+$msiOut = Join-Path $distDir "TrayTemps-Setup.msi"
+
+Write-Host "Building Windows Installer (TrayTemps-Setup.msi)..." -ForegroundColor Cyan
+Push-Location $root
+try {
+    & $heat dir "$libDir" -cg LibComponents -dr LIBDIR -gg -scom -sreg -sfrag -srd -var var.LibDir -out "$libWxs"
+    if ($LASTEXITCODE -ne 0) { throw "heat.exe failed with exit code $LASTEXITCODE" }
+
+    & $candle -nologo -arch x64 "-dAppVersion=$version" "-dLibDir=$libDir" -out "$msiObjDir\" "installer\TrayTemps.wxs" "$libWxs"
+    if ($LASTEXITCODE -ne 0) { throw "candle.exe failed with exit code $LASTEXITCODE" }
+
+    & $light -nologo -ext WixUIExtension -ext WixUtilExtension -sice:ICE61 -out "$msiOut" (Join-Path $msiObjDir "TrayTemps.wixobj") (Join-Path $msiObjDir "LibFiles.wixobj")
+    if ($LASTEXITCODE -ne 0) { throw "light.exe failed with exit code $LASTEXITCODE" }
+}
+finally {
+    Pop-Location
+    if (Test-Path $msiObjDir) { Remove-Item $msiObjDir -Recurse -Force }
+    $wixPdb = Join-Path $distDir "TrayTemps-Setup.wixpdb"
+    if (Test-Path $wixPdb) { Remove-Item $wixPdb -Force }
 }
 
-$issPath = Join-Path $root "installer\TrayTemps.iss"
-Write-Host "Building Inno Setup installer..." -ForegroundColor Cyan
-& $iscc "/DMyAppVersion=$version" $issPath
-if ($LASTEXITCODE -ne 0) {
-    throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
-}
-
-$setupExe = Join-Path $distDir "TrayTemps-Setup.exe"
-$sizeMb = [math]::Round((Get-Item $setupExe).Length / 1MB, 2)
-Write-Host "Built installer: $setupExe ($sizeMb MB)" -ForegroundColor Green
+$sizeMb = [math]::Round((Get-Item $msiOut).Length / 1MB, 2)
+Write-Host "Built MSI installer: $msiOut ($sizeMb MB)" -ForegroundColor Green

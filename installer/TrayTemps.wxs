@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="TrayTemps"
+           Language="1033"
+           Version="$(var.AppVersion)"
+           Manufacturer="TrayTemps"
+           UpgradeCode="8F9C6E2A-4D71-4B53-9A2E-6C1F5A8D3B10">
+
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perMachine"
+             Platform="x64"
+             Description="Discreet Windows system tray thermal and ThinkPad fan monitor"
+             Comments="TrayTemps $(var.AppVersion)" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of TrayTemps is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="TrayTempsIcon.ico" SourceFile="assets\TrayTemps.ico" />
+    <Property Id="ARPPRODUCTICON" Value="TrayTempsIcon.ico" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/ihniuk/TrayTemps" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ihniuk/TrayTemps" />
+
+    <!-- Standard Windows Installer UI with install directory picker and Launch checkbox -->
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch TrayTemps" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#TrayTempsExe]" />
+    <CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" />
+
+    <UI>
+      <UIRef Id="WixUI_InstallDir" />
+      <Publish Dialog="ExitDialog"
+               Control="Finish"
+               Event="DoAction"
+               Value="LaunchApplication">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed</Publish>
+    </UI>
+
+    <WixVariable Id="WixUILicenseRtf" Value="installer\License.rtf" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="TrayTemps">
+          <Directory Id="LIBDIR" Name="lib" />
+        </Directory>
+      </Directory>
+
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="TrayTemps" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="B7E4F120-9C52-4A18-8E11-3F7D2C64A901" Win64="yes">
+        <File Id="TrayTempsExe" Source="TrayTemps.exe" KeyPath="yes" />
+        <File Id="TrayTempsConfig" Source="TrayTemps.exe.config" />
+        <File Id="LicenseFile" Source="LICENSE" />
+        <File Id="ReadmeFile" Source="README.md" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Guid="C2A98E45-1F03-4D6B-B4E2-7A91E5C0F312" Win64="yes">
+        <Shortcut Id="ApplicationStartMenuShortcut"
+                  Name="TrayTemps"
+                  Description="Discreet system tray thermal &amp; fan monitor"
+                  Target="[#TrayTempsExe]"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="TrayTempsIcon.ico" />
+        <RemoveFolder Id="CleanUpStartMenuFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\TrayTemps" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="ProductFeature" Title="TrayTemps" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentGroupRef Id="LibComponents" />
+    </Feature>
+  </Product>
+</Wix>
