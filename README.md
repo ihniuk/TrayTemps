@@ -11,7 +11,7 @@ A lightweight, discreet Windows 11 system tray thermal & fan monitor written in 
   - **NVMe / SATA drive temperatures**
   - **Memory (RAM)** DIMM temperatures (when supported by hardware) & live memory usage
 - **ThinkPad Dual-Fan Max Control:** On supported Lenovo ThinkPads (e.g., ThinkPad P15 Gen 1), displays live dual-fan RPM and includes a **Fan Max** toggle (Embedded Controller `0x2F` / `0x31` via signed PawnIO) that automatically restores **BIOS Auto** on toggle-off, exit, or shutdown.
-- **Right-click menu:** Toggle **Fan Max**, switch **Tray Style**, adjust refresh interval (`1s` / `2s` / `5s`), and configure **Start with Windows**.
+- **Right-click menu:** Toggle **Fan Max**, switch **Tray Style**, adjust refresh interval (`1s` / `2s` / `5s`), configure **Start with Windows**, and toggle **Auto-update** (checks GitHub Releases automatically and updates silently in the background when elevated).
 
 ## Installation
 Download and run **`TrayTemps-Setup.exe`** from the [Releases](../../releases) page:

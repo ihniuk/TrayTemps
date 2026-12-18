@@ -36,18 +36,22 @@ namespace TrayTemps
         private static readonly Color ButtonHoverBg = Color.FromArgb(51, 69, 98);
 
         private ThermalSnapshot _snapshot;
+        private UpdateInfo _availableUpdate;
         private long _lastHiddenTick;
 
         private Rectangle _btnPawnIoRect = Rectangle.Empty;
         private Rectangle _btnAdminRect = Rectangle.Empty;
         private Rectangle _btnFanMaxRect = Rectangle.Empty;
+        private Rectangle _btnUpdateRect = Rectangle.Empty;
         private bool _hoverPawnIo;
         private bool _hoverAdmin;
         private bool _hoverFanMax;
+        private bool _hoverUpdate;
 
         public event Action RequestInstallPawnIo;
         public event Action RequestRestartAsAdmin;
         public event Action RequestToggleFanMax;
+        public event Action RequestApplyUpdate;
 
         public bool WasJustHidden
         {
@@ -114,14 +118,27 @@ namespace TrayTemps
         public void UpdateSnapshot(ThermalSnapshot snapshot)
         {
             _snapshot = snapshot;
-            int newHeight = CalculateDesiredHeight(snapshot);
+            RefreshLayoutHeight();
+            Invalidate();
+        }
+
+        public void SetAvailableUpdate(UpdateInfo update)
+        {
+            _availableUpdate = update;
+            RefreshLayoutHeight();
+            Invalidate();
+        }
+
+        private void RefreshLayoutHeight()
+        {
+            if (_snapshot == null) return;
+            int newHeight = CalculateDesiredHeight(_snapshot);
             if (Height != newHeight)
             {
                 Height = newHeight;
                 if (Visible)
                     PositionNearTray();
             }
-            Invalidate();
         }
 
         public void ShowNearTray()
@@ -160,6 +177,10 @@ namespace TrayTemps
             h += 10;
             h += 82;    // primary CPU + GPU cards
 
+            // Optional CPU CCD/Die details line (AMD Ryzen)
+            if (s.CpuDetails != null && s.CpuDetails.Count > 0)
+                h += 26;
+
             // Optional GPU extra sensors line (Hot Spot / VRAM)
             var primaryGpu = s.Gpus.FirstOrDefault(g => g.HotSpotTempC.HasValue || g.MemoryTempC.HasValue);
             if (primaryGpu != null)
@@ -190,6 +211,10 @@ namespace TrayTemps
             if (!s.IsPawnIoInstalled || !s.IsAdmin)
                 h += 14 + 54;
 
+            // Update available banner if pending
+            if (_availableUpdate != null)
+                h += 10 + 32;
+
             h += 14; // bottom padding
             return h;
         }
@@ -200,12 +225,14 @@ namespace TrayTemps
             bool p = !_btnPawnIoRect.IsEmpty && _btnPawnIoRect.Contains(e.Location);
             bool a = !_btnAdminRect.IsEmpty && _btnAdminRect.Contains(e.Location);
             bool f = !_btnFanMaxRect.IsEmpty && _btnFanMaxRect.Contains(e.Location);
-            if (p != _hoverPawnIo || a != _hoverAdmin || f != _hoverFanMax)
+            bool u = !_btnUpdateRect.IsEmpty && _btnUpdateRect.Contains(e.Location);
+            if (p != _hoverPawnIo || a != _hoverAdmin || f != _hoverFanMax || u != _hoverUpdate)
             {
                 _hoverPawnIo = p;
                 _hoverAdmin = a;
                 _hoverFanMax = f;
-                Cursor = (p || a || f) ? Cursors.Hand : Cursors.Default;
+                _hoverUpdate = u;
+                Cursor = (p || a || f || u) ? Cursors.Hand : Cursors.Default;
                 Invalidate();
             }
         }
@@ -213,11 +240,12 @@ namespace TrayTemps
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (_hoverPawnIo || _hoverAdmin || _hoverFanMax)
+            if (_hoverPawnIo || _hoverAdmin || _hoverFanMax || _hoverUpdate)
             {
                 _hoverPawnIo = false;
                 _hoverAdmin = false;
                 _hoverFanMax = false;
+                _hoverUpdate = false;
                 Cursor = Cursors.Default;
                 Invalidate();
             }
@@ -231,6 +259,12 @@ namespace TrayTemps
             if (!_btnFanMaxRect.IsEmpty && _btnFanMaxRect.Contains(e.Location))
             {
                 var handler = RequestToggleFanMax;
+                if (handler != null) handler();
+            }
+            else if (!_btnUpdateRect.IsEmpty && _btnUpdateRect.Contains(e.Location))
+            {
+                Hide();
+                var handler = RequestApplyUpdate;
                 if (handler != null) handler();
             }
             else if (!_btnPawnIoRect.IsEmpty && _btnPawnIoRect.Contains(e.Location))
@@ -262,6 +296,7 @@ namespace TrayTemps
             _btnPawnIoRect = Rectangle.Empty;
             _btnAdminRect = Rectangle.Empty;
             _btnFanMaxRect = Rectangle.Empty;
+            _btnUpdateRect = Rectangle.Empty;
 
             ThermalSnapshot s = _snapshot;
             const int pad = 14;
@@ -313,6 +348,18 @@ namespace TrayTemps
 
                 y += cardH;
 
+                // Optional CPU CCD/Die details (AMD Ryzen)
+                if (s.CpuDetails != null && s.CpuDetails.Count > 0)
+                {
+                    y += 6;
+                    var ccdParts = s.CpuDetails.Select(d => string.Format("{0} {1:0}°C", d.Label, d.TempC)).ToList();
+                    Rectangle ccdStrip = new Rectangle(pad, y, contentW, 20);
+                    FillRoundedRect(g, ccdStrip, 5, RowColor);
+                    DrawText(g, "CPU Dies", fontSmall, TextMuted, ccdStrip.X + 8, ccdStrip.Y + 3);
+                    DrawTextRight(g, string.Join("   ·   ", ccdParts), fontSmall, TextSecondary, ccdStrip.Right - 8, ccdStrip.Y + 3);
+                    y += 20;
+                }
+
                 // Optional GPU secondary thermal details (Hot Spot / Memory Junction)
                 var detailedGpu = s.Gpus.FirstOrDefault(gpu => gpu.HotSpotTempC.HasValue || gpu.MemoryTempC.HasValue);
                 if (detailedGpu != null)
@@ -337,7 +384,10 @@ namespace TrayTemps
                     y += 14;
                     DrawText(g, "CPU CORES", fontSection, TextMuted, pad, y);
                     if (s.Cores.All(c => !c.TempC.HasValue))
-                        DrawTextRight(g, "Needs PawnIO + Admin", fontSmall, TextMuted, pad + contentW, y);
+                    {
+                        string coreNote = (!s.IsPawnIoInstalled || !s.IsAdmin) ? "Needs PawnIO + Admin" : "Core loads";
+                        DrawTextRight(g, coreNote, fontSmall, TextMuted, pad + contentW, y);
+                    }
                     y += 18;
 
                     int colGap = 6;
@@ -478,7 +528,11 @@ namespace TrayTemps
                     using (var pen = new Pen(BorderColor, 1f))
                         DrawRoundedRect(g, banner, 7, pen);
 
-                    DrawText(g, "Unlock core, drive, RAM & fan control:", fontSmall, TextSecondary, banner.X + 10, banner.Y + 7);
+                    bool isThinkPad = s.Fan != null && s.Fan.IsThinkPad;
+                    string bannerTitle = isThinkPad
+                        ? "Unlock CPU, core, drive, RAM & fan control:"
+                        : "Unlock CPU, core & RAM sensors:";
+                    DrawText(g, bannerTitle, fontSmall, TextSecondary, banner.X + 10, banner.Y + 7);
 
                     int bx = banner.X + 10;
                     int by = banner.Y + 25;
@@ -498,6 +552,22 @@ namespace TrayTemps
                         FillRoundedRect(g, _btnAdminRect, 5, _hoverAdmin ? ButtonHoverBg : ButtonBg);
                         DrawCenteredText(g, "Run as Admin", fontSmall, GpuAccent, _btnAdminRect);
                     }
+                    y += 54;
+                }
+
+                // Discreet update banner when a newer GitHub release is available
+                if (_availableUpdate != null)
+                {
+                    y += 10;
+                    Rectangle uRow = new Rectangle(pad, y, contentW, 32);
+                    FillRoundedRect(g, uRow, 6, BannerBg);
+                    using (var pen = new Pen(BorderColor, 1f))
+                        DrawRoundedRect(g, uRow, 6, pen);
+
+                    DrawText(g, "Update ready: " + _availableUpdate.TagName, fontSmall, TextSecondary, uRow.X + 10, uRow.Y + 9);
+                    _btnUpdateRect = new Rectangle(uRow.Right - 96, uRow.Y + 4, 90, 24);
+                    FillRoundedRect(g, _btnUpdateRect, 5, _hoverUpdate ? Color.FromArgb(14, 165, 233) : Color.FromArgb(2, 132, 199));
+                    DrawCenteredText(g, "Update Now", fontSmall, Color.White, _btnUpdateRect);
                 }
             }
         }

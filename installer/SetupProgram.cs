@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -15,8 +16,9 @@ namespace TrayTempsSetup
     internal static class SetupProgram
     {
         public const string AppName = "TrayTemps";
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.1.0";
         public const string Publisher = "TrayTemps";
+        public const string PawnIoSetupUrl = "https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe";
         public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\TrayTemps";
         public const string RunRegPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         public const string TaskName = "TrayTempsAutoStart";
@@ -29,6 +31,7 @@ namespace TrayTempsSetup
 
             bool uninstall = false;
             bool silent = false;
+            bool update = false;
             if (args != null)
             {
                 foreach (string a in args)
@@ -37,6 +40,8 @@ namespace TrayTempsSetup
                         uninstall = true;
                     else if (a.Equals("--silent", StringComparison.OrdinalIgnoreCase) || a.Equals("/S", StringComparison.OrdinalIgnoreCase))
                         silent = true;
+                    else if (a.Equals("--update", StringComparison.OrdinalIgnoreCase) || a.Equals("/update", StringComparison.OrdinalIgnoreCase))
+                        update = true;
                 }
             }
 
@@ -46,10 +51,22 @@ namespace TrayTempsSetup
                 return;
             }
 
-            if (silent)
+            if (silent || update)
             {
-                string defaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), AppName);
-                InstallerEngine.Install(defaultDir, true, true, false, false, true, null);
+                string targetDir = InstallerEngine.GetInstalledDirectory();
+                bool hasStartMenu = Directory.Exists(Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), AppName));
+                bool hasDesktop = File.Exists(Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "TrayTemps.lnk"));
+                bool hasStartup = InstallerEngine.IsStartupConfigured();
+
+                // On silent fresh install, default to Start Menu + Startup + PawnIO; on update, preserve existing choices
+                bool createStartMenu = update ? hasStartMenu : true;
+                bool startWithWindows = update ? hasStartup : true;
+                bool createDesktop = update ? hasDesktop : false;
+                bool installPawnIo = !InstallerEngine.IsPawnIoInstalled();
+
+                InstallerEngine.Install(targetDir, createStartMenu, startWithWindows, createDesktop, installPawnIo, true, null);
                 return;
             }
 
@@ -102,6 +119,39 @@ namespace TrayTempsSetup
             catch { }
 
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), SetupProgram.AppName);
+        }
+
+        public static bool IsStartupConfigured()
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("schtasks.exe", "/Query /TN \"" + SetupProgram.TaskName + "\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p != null)
+                    {
+                        p.WaitForExit(2000);
+                        if (p.ExitCode == 0) return true;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(SetupProgram.RunRegPath, false))
+                {
+                    if (key != null && key.GetValue(SetupProgram.AppName) != null)
+                        return true;
+                }
+            }
+            catch { }
+
+            return false;
         }
 
         public static bool IsPawnIoInstalled()
@@ -172,8 +222,11 @@ namespace TrayTempsSetup
 
             if (installPawnIo && !IsPawnIoInstalled())
             {
-                Report(progress, 85, "Installing PawnIO driver via winget...");
-                RunProcess("winget.exe", "install --id namazso.PawnIO --accept-source-agreements --accept-package-agreements --silent", 90000);
+                Report(progress, 85, "Downloading & installing PawnIO driver...");
+                if (!InstallPawnIoDirect())
+                {
+                    RunProcess("winget.exe", "install --id namazso.PawnIO --accept-source-agreements --accept-package-agreements --silent", 90000);
+                }
             }
 
             if (launchAfter && File.Exists(exePath))
@@ -372,6 +425,43 @@ namespace TrayTempsSetup
                 }
             }
             catch { }
+        }
+
+        private static bool InstallPawnIoDirect()
+        {
+            try
+            {
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                string tempDir = Path.Combine(Path.GetTempPath(), "TrayTemps-PawnIO");
+                Directory.CreateDirectory(tempDir);
+                string installerPath = Path.Combine(tempDir, "PawnIO_setup.exe");
+
+                using (var wc = new WebClient())
+                {
+                    wc.Headers[HttpRequestHeader.UserAgent] = SetupProgram.AppName + "-Setup/" + SetupProgram.AppVersion;
+                    wc.DownloadFile(SetupProgram.PawnIoSetupUrl, installerPath);
+                }
+
+                var fi = new FileInfo(installerPath);
+                if (!fi.Exists || fi.Length < 50000)
+                    return false;
+
+                var psi = new ProcessStartInfo(installerPath, "-install -silent")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p != null)
+                    {
+                        p.WaitForExit(120000);
+                        return p.ExitCode == 0 || p.ExitCode == 3010;
+                    }
+                }
+            }
+            catch { }
+            return false;
         }
 
         private static void RunProcess(string fileName, string args, int timeoutMs)

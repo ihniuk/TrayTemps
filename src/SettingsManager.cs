@@ -15,11 +15,13 @@ namespace TrayTemps
     {
         public TrayStyle TrayStyle { get; set; }
         public int RefreshIntervalMs { get; set; }
+        public bool AutoUpdate { get; set; }
 
         public AppSettings()
         {
             TrayStyle = TrayStyle.StackedSingle;
             RefreshIntervalMs = 2000;
+            AutoUpdate = true;
         }
     }
 
@@ -63,6 +65,10 @@ namespace TrayTemps
                         if (int.TryParse(val, out parsed) && parsed >= 500 && parsed <= 30000)
                             settings.RefreshIntervalMs = parsed;
                     }
+                    else if (key.Equals("AutoUpdate", StringComparison.OrdinalIgnoreCase))
+                    {
+                        settings.AutoUpdate = val == "1" || val.Equals("true", StringComparison.OrdinalIgnoreCase);
+                    }
                 }
             }
             catch
@@ -78,9 +84,10 @@ namespace TrayTemps
             {
                 Directory.CreateDirectory(SettingsDir);
                 string content = string.Format(
-                    "TrayStyle={0}\r\nRefreshIntervalMs={1}\r\n",
+                    "TrayStyle={0}\r\nRefreshIntervalMs={1}\r\nAutoUpdate={2}\r\n",
                     (int)settings.TrayStyle,
-                    settings.RefreshIntervalMs);
+                    settings.RefreshIntervalMs,
+                    settings.AutoUpdate ? 1 : 0);
                 File.WriteAllText(SettingsPath, content);
             }
             catch

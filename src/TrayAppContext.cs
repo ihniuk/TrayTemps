@@ -13,6 +13,7 @@ namespace TrayTemps
         private readonly AppSettings _settings;
         private readonly FlyoutForm _flyout;
         private readonly Timer _pollTimer;
+        private readonly Timer _updateTimer;
         private readonly ContextMenuStrip _menu;
 
         private readonly NotifyIcon _primaryIcon;
@@ -25,11 +26,15 @@ namespace TrayTemps
         private ToolStripMenuItem _miRate2s;
         private ToolStripMenuItem _miRate5s;
         private ToolStripMenuItem _miStartup;
+        private ToolStripMenuItem _miAutoUpdate;
         private ToolStripMenuItem _miRunAdmin;
         private ToolStripMenuItem _miInstallPawnIo;
 
         private bool _isPolling;
+        private bool _isCheckingUpdate;
+        private bool _isInstallingPawnIo;
         private ThermalSnapshot _latestSnapshot;
+        private UpdateInfo _pendingUpdate;
 
         public TrayAppContext()
         {
@@ -39,6 +44,7 @@ namespace TrayTemps
             _flyout.RequestInstallPawnIo += InstallPawnIoDriver;
             _flyout.RequestRestartAsAdmin += RestartAsAdministrator;
             _flyout.RequestToggleFanMax += ToggleFanMax;
+            _flyout.RequestApplyUpdate += ApplyPendingUpdate;
 
             SystemEvents.SessionEnding += OnSessionEnding;
 
@@ -68,6 +74,16 @@ namespace TrayTemps
             _pollTimer = new Timer { Interval = _settings.RefreshIntervalMs };
             _pollTimer.Tick += (s, e) => PollSensorsAsync();
             _pollTimer.Start();
+
+            // Background update checker: initial check 15s after launch, then every 6 hours
+            _updateTimer = new Timer { Interval = 15000 };
+            _updateTimer.Tick += (s, e) =>
+            {
+                _updateTimer.Interval = 6 * 60 * 60 * 1000;
+                if (_settings.AutoUpdate)
+                    CheckForUpdatesAsync(false);
+            };
+            _updateTimer.Start();
 
             // Immediate first read
             PollSensorsAsync();
@@ -116,6 +132,14 @@ namespace TrayTemps
             _miStartup.Click += (s, e) => ToggleStartup();
             menu.Items.Add(_miStartup);
 
+            _miAutoUpdate = new ToolStripMenuItem("Auto-update");
+            _miAutoUpdate.Click += (s, e) => ToggleAutoUpdate();
+            menu.Items.Add(_miAutoUpdate);
+
+            var miCheckUpdates = new ToolStripMenuItem("Check for Updates... (v" + AppInfo.Version + ")");
+            miCheckUpdates.Click += (s, e) => CheckForUpdatesAsync(true);
+            menu.Items.Add(miCheckUpdates);
+
             menu.Items.Add(new ToolStripSeparator());
 
             _miInstallPawnIo = new ToolStripMenuItem("Install PawnIO Driver (Full Sensors)");
@@ -147,6 +171,7 @@ namespace TrayTemps
             _miRate2s.Checked = _settings.RefreshIntervalMs == 2000;
             _miRate5s.Checked = _settings.RefreshIntervalMs == 5000;
             _miStartup.Checked = SettingsManager.IsStartupEnabled();
+            _miAutoUpdate.Checked = _settings.AutoUpdate;
 
             bool hasPawnIo = _latestSnapshot != null ? _latestSnapshot.IsPawnIoInstalled : SensorService.CheckPawnIoInstalled();
             _miInstallPawnIo.Visible = !hasPawnIo;
@@ -313,21 +338,106 @@ namespace TrayTemps
             return text.Length > 63 ? text.Substring(0, 63) : text;
         }
 
-        private void InstallPawnIoDriver()
+        private void ToggleAutoUpdate()
         {
+            _settings.AutoUpdate = !_settings.AutoUpdate;
+            SettingsManager.Save(_settings);
+            if (_settings.AutoUpdate)
+                CheckForUpdatesAsync(false);
+        }
+
+        private async void CheckForUpdatesAsync(bool manual)
+        {
+            if (_isCheckingUpdate) return;
+            _isCheckingUpdate = true;
             try
             {
-                var psi = new ProcessStartInfo("cmd.exe",
-                    "/c winget install --id namazso.PawnIO --accept-source-agreements --accept-package-agreements & echo. & echo Done! You can now restart TrayTemps as Administrator. & pause")
+                UpdateInfo update = await UpdateService.CheckForUpdateAsync();
+                if (update == null)
                 {
-                    UseShellExecute = true,
-                    Verb = "runas"
-                };
-                Process.Start(psi);
+                    if (manual)
+                    {
+                        MessageBox.Show(
+                            "TrayTemps v" + AppInfo.Version + " is up to date.",
+                            "TrayTemps Updates",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Information);
+                    }
+                    return;
+                }
+
+                _pendingUpdate = update;
+                _flyout.SetAvailableUpdate(update);
+
+                // When Auto-update is enabled and we already have Admin privileges, update silently with zero prompts
+                if (!manual && _settings.AutoUpdate && _sensors.IsAdmin)
+                {
+                    bool started = await UpdateService.DownloadAndApplyUpdateAsync(update, true);
+                    if (started)
+                        ExitThread();
+                    return;
+                }
+
+                if (manual)
+                {
+                    DialogResult res = MessageBox.Show(
+                        "TrayTemps " + update.TagName + " is available (you have v" + AppInfo.Version + ").\n\nDownload and install the update now?",
+                        "TrayTemps Update Available",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Information);
+                    if (res == DialogResult.Yes)
+                        ApplyPendingUpdate();
+                }
             }
-            catch
+            finally
             {
-                // User cancelled UAC prompt.
+                _isCheckingUpdate = false;
+            }
+        }
+
+        private async void ApplyPendingUpdate()
+        {
+            if (_pendingUpdate == null) return;
+            bool started = await UpdateService.DownloadAndApplyUpdateAsync(_pendingUpdate, true);
+            if (started)
+            {
+                ExitThread();
+            }
+            else
+            {
+                MessageBox.Show(
+                    "Could not download or launch the update automatically. Please try again later.",
+                    "TrayTemps Update",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+        }
+
+        private async void InstallPawnIoDriver()
+        {
+            if (_isInstallingPawnIo) return;
+            _isInstallingPawnIo = true;
+            try
+            {
+                string error = null;
+                bool ok = await Task.Run(() => UpdateService.DownloadAndInstallPawnIo(out error));
+                if (ok)
+                {
+                    // Restart elevated so LibreHardwareMonitorLib re-initializes PawnIO handles for Ryzen/Intel/RAM/EC
+                    RestartAsAdministrator();
+                }
+                else
+                {
+                    MessageBox.Show(
+                        "PawnIO installation did not complete: " + (error ?? "Unknown error") + "\n\nYou can also download it manually from https://pawnio.eu/",
+                        "TrayTemps — PawnIO",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+            }
+            finally
+            {
+                _isInstallingPawnIo = false;
             }
         }
 
@@ -354,6 +464,8 @@ namespace TrayTemps
             SystemEvents.SessionEnding -= OnSessionEnding;
             _pollTimer.Stop();
             _pollTimer.Dispose();
+            _updateTimer.Stop();
+            _updateTimer.Dispose();
 
             _primaryIcon.Visible = false;
             if (_primaryIcon.Icon != null) _primaryIcon.Icon.Dispose();

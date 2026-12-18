@@ -40,6 +40,12 @@ namespace TrayTemps
         public float? TempC { get; set; }
     }
 
+    public sealed class NamedTempReading
+    {
+        public string Label { get; set; }
+        public float TempC { get; set; }
+    }
+
     public sealed class ThermalSnapshot
     {
         public DateTime Timestamp { get; set; }
@@ -51,6 +57,7 @@ namespace TrayTemps
         public bool CpuTempIsAcpiFallback { get; set; }
         public float? CpuLoadPct { get; set; }
         public List<CoreReading> Cores { get; set; }
+        public List<NamedTempReading> CpuDetails { get; set; }
 
         public List<GpuReading> Gpus { get; set; }
         public float? PrimaryGpuTempC { get; set; }
@@ -70,6 +77,7 @@ namespace TrayTemps
         {
             Timestamp = DateTime.Now;
             Cores = new List<CoreReading>();
+            CpuDetails = new List<NamedTempReading>();
             Gpus = new List<GpuReading>();
             Drives = new List<DriveReading>();
             RamTemps = new List<RamTempReading>();
@@ -125,9 +133,11 @@ namespace TrayTemps
         private const int MaxHistoryPoints = 60;
         private readonly ThinkPadFanController _fanController;
         private readonly bool _isAdmin;
+        private readonly int _physicalCoreCount;
         private bool _disposed;
 
         private static readonly Regex CoreNumberRegex = new Regex(@"Core\s*#(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex CcdRegex = new Regex(@"^(CCD\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public bool IsAdmin { get { return _isAdmin; } }
         public bool IsFanMaxEnabled { get { return _fanController.IsMaxEnabled; } }
@@ -169,6 +179,7 @@ namespace TrayTemps
         public SensorService()
         {
             _isAdmin = CheckIsAdmin();
+            _physicalCoreCount = DetectPhysicalCoreCount();
             _fanController = new ThinkPadFanController(_isAdmin);
             _computer = new Computer
             {
@@ -193,6 +204,27 @@ namespace TrayTemps
             }
 
             LoadFallbackDriveNames();
+        }
+
+        private static int DetectPhysicalCoreCount()
+        {
+            try
+            {
+                int total = 0;
+                using (var searcher = new ManagementObjectSearcher("SELECT NumberOfCores FROM Win32_Processor"))
+                using (var results = searcher.Get())
+                {
+                    foreach (ManagementBaseObject obj in results)
+                    {
+                        object val = obj["NumberOfCores"];
+                        if (val != null)
+                            total += Convert.ToInt32(val);
+                    }
+                }
+                if (total > 0) return total;
+            }
+            catch { }
+            return Environment.ProcessorCount;
         }
 
         private void LoadFallbackDriveNames()
@@ -241,13 +273,15 @@ namespace TrayTemps
                 float? cpuPackage = null;
                 float? cpuCoreMax = null;
                 float? cpuCoreAvg = null;
+                float? cpuAnyFallback = null;
+                float? moboCpuFallback = null;
 
                 foreach (IHardware hw in _computer.Hardware)
                 {
                     switch (hw.HardwareType)
                     {
                         case HardwareType.Cpu:
-                            ReadCpu(hw, snap, coreMap, ref cpuPackage, ref cpuCoreMax, ref cpuCoreAvg);
+                            ReadCpu(hw, snap, coreMap, ref cpuPackage, ref cpuCoreMax, ref cpuCoreAvg, ref cpuAnyFallback);
                             break;
 
                         case HardwareType.GpuNvidia:
@@ -265,13 +299,44 @@ namespace TrayTemps
                             break;
 
                         case HardwareType.Motherboard:
-                            ReadMotherboardSubHardware(hw, snap);
+                            ReadMotherboardSubHardware(hw, snap, ref moboCpuFallback);
                             break;
                     }
                 }
 
-                // Finalize CPU cores sorted by core number
-                snap.Cores = coreMap.Values.OrderBy(c => c.Index).ToList();
+                // Finalize CPU cores sorted by core number; fold SMT thread pairs on AMD CPUs if needed
+                var sortedCores = coreMap.Values.OrderBy(c => c.Index).ToList();
+                if (_physicalCoreCount > 0 &&
+                    sortedCores.Count == _physicalCoreCount * 2 &&
+                    sortedCores.All(c => !c.TempC.HasValue))
+                {
+                    var folded = new List<CoreReading>(_physicalCoreCount);
+                    for (int i = 0; i < _physicalCoreCount; i++)
+                    {
+                        CoreReading t0 = sortedCores[i * 2];
+                        CoreReading t1 = sortedCores[(i * 2) + 1];
+                        float? avgLoad = null;
+                        if (t0.LoadPct.HasValue && t1.LoadPct.HasValue)
+                            avgLoad = (t0.LoadPct.Value + t1.LoadPct.Value) * 0.5f;
+                        else if (t0.LoadPct.HasValue)
+                            avgLoad = t0.LoadPct;
+                        else if (t1.LoadPct.HasValue)
+                            avgLoad = t1.LoadPct;
+
+                        folded.Add(new CoreReading
+                        {
+                            Index = i + 1,
+                            Label = "Core " + (i + 1),
+                            TempC = null,
+                            LoadPct = avgLoad
+                        });
+                    }
+                    snap.Cores = folded;
+                }
+                else
+                {
+                    snap.Cores = sortedCores;
+                }
 
                 // Pick best CPU summary temperature
                 if (cpuPackage.HasValue)
@@ -280,12 +345,12 @@ namespace TrayTemps
                     snap.CpuTempC = cpuCoreMax;
                 else if (cpuCoreAvg.HasValue)
                     snap.CpuTempC = cpuCoreAvg;
-                else
-                {
-                    var anyCore = snap.Cores.FirstOrDefault(c => c.TempC.HasValue);
-                    if (anyCore != null)
-                        snap.CpuTempC = snap.Cores.Where(c => c.TempC.HasValue).Max(c => c.TempC);
-                }
+                else if (cpuAnyFallback.HasValue)
+                    snap.CpuTempC = cpuAnyFallback;
+                else if (snap.Cores.Any(c => c.TempC.HasValue))
+                    snap.CpuTempC = snap.Cores.Where(c => c.TempC.HasValue).Max(c => c.TempC);
+                else if (moboCpuFallback.HasValue)
+                    snap.CpuTempC = moboCpuFallback;
 
                 // Fallback to Windows Thermal Zone (ACPI) if MSR/PawnIO isn't active yet
                 if (!snap.CpuTempC.HasValue)
@@ -345,7 +410,8 @@ namespace TrayTemps
             Dictionary<int, CoreReading> coreMap,
             ref float? cpuPackage,
             ref float? cpuCoreMax,
-            ref float? cpuCoreAvg)
+            ref float? cpuCoreAvg,
+            ref float? cpuAnyFallback)
         {
             if (string.IsNullOrEmpty(snap.CpuName))
                 snap.CpuName = CleanHardwareName(hw.Name);
@@ -360,10 +426,29 @@ namespace TrayTemps
                         continue;
 
                     if (s.Name.IndexOf("Package", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        s.Name.IndexOf("Tctl", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        s.Name.IndexOf("Tdie", StringComparison.OrdinalIgnoreCase) >= 0)
+                        s.Name.IndexOf("Tctl", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         if (IsValidTemp(s.Value)) cpuPackage = s.Value;
+                    }
+                    else if (s.Name.IndexOf("CCD", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (IsValidTemp(s.Value))
+                        {
+                            Match ccdMatch = CcdRegex.Match(s.Name);
+                            if (ccdMatch.Success)
+                            {
+                                string label = ccdMatch.Groups[1].Value.ToUpperInvariant();
+                                if (!snap.CpuDetails.Any(d => d.Label == label))
+                                    snap.CpuDetails.Add(new NamedTempReading { Label = label, TempC = s.Value.Value });
+                            }
+                            if (!cpuAnyFallback.HasValue || s.Value.Value > cpuAnyFallback.Value)
+                                cpuAnyFallback = s.Value;
+                        }
+                    }
+                    else if (s.Name.IndexOf("Tdie", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (IsValidTemp(s.Value) && !cpuPackage.HasValue)
+                            cpuPackage = s.Value;
                     }
                     else if (s.Name.Equals("Core Max", StringComparison.OrdinalIgnoreCase))
                     {
@@ -387,6 +472,12 @@ namespace TrayTemps
                             }
                             if (IsValidTemp(s.Value))
                                 cr.TempC = s.Value;
+                        }
+                        else if (IsValidTemp(s.Value))
+                        {
+                            // Capture any other valid AMD/Intel CPU die temp (e.g. L3, IOD, SoC)
+                            if (!cpuAnyFallback.HasValue)
+                                cpuAnyFallback = s.Value;
                         }
                     }
                 }
@@ -506,7 +597,7 @@ namespace TrayTemps
             }
         }
 
-        private void ReadMotherboardSubHardware(IHardware hw, ThermalSnapshot snap)
+        private void ReadMotherboardSubHardware(IHardware hw, ThermalSnapshot snap, ref float? moboCpuFallback)
         {
             foreach (IHardware sub in hw.SubHardware)
             {
@@ -523,6 +614,13 @@ namespace TrayTemps
                                 Name = CleanHardwareName(s.Name),
                                 TempC = s.Value
                             });
+                        }
+                        else if (!moboCpuFallback.HasValue &&
+                                 (s.Name.Equals("CPU", StringComparison.OrdinalIgnoreCase) ||
+                                  s.Name.IndexOf("CPU Core", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  s.Name.IndexOf("CPU Package", StringComparison.OrdinalIgnoreCase) >= 0))
+                        {
+                            moboCpuFallback = s.Value;
                         }
                     }
                 }
