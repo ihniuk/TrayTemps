@@ -37,6 +37,7 @@ namespace TrayTemps
 
         private ThermalSnapshot _snapshot;
         private UpdateInfo _availableUpdate;
+        private bool _isUpdating;
         private long _lastHiddenTick;
 
         private Rectangle _btnPawnIoRect = Rectangle.Empty;
@@ -129,7 +130,14 @@ namespace TrayTemps
         public void SetAvailableUpdate(UpdateInfo update)
         {
             _availableUpdate = update;
+            _isUpdating = false;
             RefreshLayoutHeight();
+            Invalidate();
+        }
+
+        public void SetUpdatingState(bool updating)
+        {
+            _isUpdating = updating;
             Invalidate();
         }
 
@@ -283,9 +291,11 @@ namespace TrayTemps
             }
             else if (!_btnUpdateRect.IsEmpty && _btnUpdateRect.Contains(e.Location))
             {
-                Hide();
-                var handler = RequestApplyUpdate;
-                if (handler != null) handler();
+                if (!_isUpdating)
+                {
+                    var handler = RequestApplyUpdate;
+                    if (handler != null) handler();
+                }
             }
             else if (!_btnPawnIoRect.IsEmpty && _btnPawnIoRect.Contains(e.Location))
             {
@@ -587,10 +597,10 @@ namespace TrayTemps
                     using (var pen = new Pen(BorderColor, 1f))
                         DrawRoundedRect(g, uRow, 6, pen);
 
-                    DrawText(g, "Update ready: " + _availableUpdate.TagName, fontSmall, TextSecondary, uRow.X + 10, uRow.Y + 9);
+                    DrawText(g, _isUpdating ? "Downloading MSI..." : ("Update ready: " + _availableUpdate.TagName), fontSmall, TextSecondary, uRow.X + 10, uRow.Y + 9);
                     _btnUpdateRect = new Rectangle(uRow.Right - 96, uRow.Y + 4, 90, 24);
-                    FillRoundedRect(g, _btnUpdateRect, 5, _hoverUpdate ? Color.FromArgb(14, 165, 233) : Color.FromArgb(2, 132, 199));
-                    DrawCenteredText(g, "Update Now", fontSmall, Color.White, _btnUpdateRect);
+                    FillRoundedRect(g, _btnUpdateRect, 5, _isUpdating ? ButtonBg : (_hoverUpdate ? Color.FromArgb(14, 165, 233) : Color.FromArgb(2, 132, 199)));
+                    DrawCenteredText(g, _isUpdating ? "Updating..." : "Update Now", fontSmall, _isUpdating ? TextMuted : Color.White, _btnUpdateRect);
                 }
             }
         }

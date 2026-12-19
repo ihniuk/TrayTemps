@@ -15,6 +15,9 @@ namespace TrayTemps
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetProcessDPIAware();
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RegisterApplicationRestart(string pwzCommandLine, int dwFlags);
+
         [STAThread]
         private static void Main(string[] args)
         {
@@ -35,6 +38,7 @@ namespace TrayTemps
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                try { RegisterApplicationRestart("", 0); } catch { }
                 Application.Run(new TrayAppContext());
             }
         }

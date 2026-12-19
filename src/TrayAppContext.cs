@@ -34,6 +34,7 @@ namespace TrayTemps
 
         private bool _isPolling;
         private bool _isCheckingUpdate;
+        private bool _isApplyingUpdate;
         private ThermalSnapshot _latestSnapshot;
         private UpdateInfo _pendingUpdate;
 
@@ -46,6 +47,13 @@ namespace TrayTemps
             _flyout.RequestRestartAsAdmin += RestartAsAdministrator;
             _flyout.RequestSetFanMode += SetFanMode;
             _flyout.RequestApplyUpdate += ApplyPendingUpdate;
+            // Ensure HWND exists immediately so Windows Restart Manager can cleanly close & relaunch during MSI updates
+            IntPtr _ensureHandle = _flyout.Handle;
+            _flyout.FormClosing += (s, e) =>
+            {
+                if (e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.ApplicationExitCall)
+                    ExitThread();
+            };
 
             SystemEvents.SessionEnding += OnSessionEnding;
 
@@ -333,6 +341,7 @@ namespace TrayTemps
             catch
             {
             }
+            ExitThread();
         }
 
         private static void SetIconSafely(NotifyIcon trayIcon, Icon newIcon)
@@ -385,7 +394,7 @@ namespace TrayTemps
                 if (manual)
                 {
                     DialogResult res = MessageBox.Show(
-                        "TrayTemps " + update.TagName + " is available (you have v" + AppInfo.Version + ").\n\nOpen the GitHub release page to download it?",
+                        "TrayTemps " + update.TagName + " is available (you have v" + AppInfo.Version + ").\n\nDownload and install the update now?",
                         "TrayTemps Update Available",
                         MessageBoxButtons.YesNo,
                         MessageBoxIcon.Information);
@@ -397,7 +406,7 @@ namespace TrayTemps
                     _primaryIcon.ShowBalloonTip(
                         5000,
                         "TrayTemps " + update.TagName + " Available",
-                        "Click the tray icon and select Update Now to download the latest release.",
+                        "Click the tray icon and select Update Now to install automatically.",
                         ToolTipIcon.Info);
                 }
             }
@@ -407,12 +416,27 @@ namespace TrayTemps
             }
         }
 
-        private void ApplyPendingUpdate()
+        private async void ApplyPendingUpdate()
         {
-            string url = (_pendingUpdate != null && !string.IsNullOrEmpty(_pendingUpdate.ReleasePageUrl))
-                ? _pendingUpdate.ReleasePageUrl
-                : AppInfo.ReleasesPageUrl;
-            UpdateService.OpenUrl(url);
+            if (_isApplyingUpdate || _pendingUpdate == null) return;
+            _isApplyingUpdate = true;
+            try
+            {
+                _flyout.SetUpdatingState(true);
+                bool started = await UpdateService.DownloadAndRunMsiUpdateAsync(_pendingUpdate);
+                if (!started)
+                {
+                    _flyout.SetUpdatingState(false);
+                    string url = !string.IsNullOrEmpty(_pendingUpdate.ReleasePageUrl)
+                        ? _pendingUpdate.ReleasePageUrl
+                        : AppInfo.ReleasesPageUrl;
+                    UpdateService.OpenUrl(url);
+                }
+            }
+            finally
+            {
+                _isApplyingUpdate = false;
+            }
         }
 
         private void InstallPawnIoDriver()
