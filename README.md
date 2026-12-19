@@ -2,6 +2,18 @@
 
 A lightweight, discreet Windows 11 system tray thermal & fan monitor written in C# (.NET Framework 4.7.2) powered by [LibreHardwareMonitorLib](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) and the signed [PawnIO](https://pawnio.eu/) driver.
 
+## Screenshots
+
+### System Tray Icon
+Discreet stacked CPU (blue) and GPU (green) temperature readout in °C directly in the Windows 11 taskbar:
+
+![TrayTemps system tray icon](docs/screenshots/tray-bar.png)
+
+### Thermal & Fan Control Flyout
+| AMD Ryzen Desktop (with Taskbar) | Intel Workstation / ThinkPad (Per-Core Temps) |
+| :---: | :---: |
+| ![AMD Ryzen Desktop Flyout](docs/screenshots/desktop-ryzen-tray.png) | ![Intel ThinkPad Flyout](docs/screenshots/intel-thinkpad-flyout.png) |
+
 ## Features
 - **Discreet system tray readout (°C):** Displays **CPU** (top, sky-blue accent) and **GPU** (bottom, emerald accent) temperatures in a crisp pixel-aligned icon—or switch to **Two Separate Icons (CPU + GPU)** via right-click → *Tray Style*. Automatically adapts to Windows Light or Dark taskbar themes and shifts to amber (≥72 °C) / red (≥85 °C) under load.
 - **Click-to-expand Windows 11 flyout:** Borderless dark-mode popup (no taskbar button or Alt+Tab clutter; click away or press `Esc` to hide) showing:
